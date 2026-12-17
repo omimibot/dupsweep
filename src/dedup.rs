@@ -45,9 +45,20 @@ impl Keep {
 #[derive(Debug)]
 pub struct Group {
     files: Vec<Entry>,
-    digest: [u8; 32],
+    pub(crate) digest: [u8; 32],
 }
 impl Group {
+    pub(crate) fn validate_pair(&self, f: &Entry) -> io::Result<fs::Metadata> {
+        let keep = &self.files[0];
+        keep.validate()?;
+        f.validate()?;
+        if sha256::full(&keep.path)? != self.digest || !equal(&keep.path, &f.path)? {
+            return Err(io::Error::other("contents changed since scan"));
+        }
+        keep.validate()?;
+        f.validate()
+    }
+
     /// Retained file first, then redundant copies.
     pub fn files(&self) -> &[Entry] {
         &self.files
@@ -157,13 +168,7 @@ pub fn apply(groups: &[Group], mode: Mode) -> io::Result<Stats> {
     for g in groups {
         let keep = &g.files[0];
         for f in &g.files[1..] {
-            keep.validate()?;
-            f.validate()?;
-            if sha256::full(&keep.path)? != g.digest || !equal(&keep.path, &f.path)? {
-                return Err(io::Error::other("contents changed since scan"));
-            }
-            keep.validate()?;
-            let _meta = f.validate()?;
+            let _meta = g.validate_pair(f)?;
             match mode {
                 Mode::Delete => fs::remove_file(&f.path)?,
                 Mode::Hardlink => {

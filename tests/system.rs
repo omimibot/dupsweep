@@ -204,7 +204,7 @@ fn reports_and_status() {
     let t = Tree::new();
     t.put("a,b", "abc");
     t.put("copy", "abc");
-    assert!(t.run(&["--version"], 0).contains("0.1.0"));
+    assert!(t.run(&["--version"], 0).contains("0.2.0"));
     assert!(t.run(&["--help"], 0).contains("Usage"));
     for args in [
         ["scan", "--apply"],
@@ -241,4 +241,275 @@ fn symlink_root_with_slash() {
     t.put("real/b", "x");
     std::os::unix::fs::symlink("real", t.0.join("alias")).unwrap();
     assert!(t.run(&["scan", "alias/"], 0).starts_with("0 groups"));
+}
+
+#[test]
+fn sizes_and_patterns() {
+    let t = Tree::new();
+    for (name, n) in [
+        ("a.rs", 1000),
+        ("deep/b.rs", 1024),
+        ("deep/c.rs", 1025),
+        ("a/b/c.txt", 1001),
+        ("a/b/d.txt", 999),
+        ("ignore/e.rs", 1010),
+        ("a/b/f.rs", 1020),
+        ("a/b/g.tmp", 1024),
+    ] {
+        t.put(name, vec![1; n]);
+    }
+    let out = t.run(
+        &[
+            "disk",
+            "--include",
+            "*.rs",
+            "--include",
+            "a/**/?.txt",
+            "--exclude",
+            "**/f.?s",
+            "--exclude",
+            "gnor",
+            "--min-size",
+            "1kB",
+            "--max-size",
+            "1Ki",
+        ],
+        0,
+    );
+    assert!(out.starts_with("3 files"), "{out}");
+    for file in ["a.rs", "b.rs", "c.txt"] {
+        assert!(out.contains(file))
+    }
+    t.run(&["disk", "--min-size", "16777216TiB"], 2);
+    t.run(&["disk", "--max-size", "3XB"], 2);
+    t.run(&["disk", "--min-size", "1KiB", "--max-size", "1KB"], 2);
+}
+
+const MOVE: &[&str] = &[
+    "clean",
+    "data",
+    "--mode",
+    "move",
+    "--quarantine",
+    "q",
+    "--apply",
+];
+#[test]
+fn quarantine_round_trip() {
+    let t = Tree::new();
+    let a = t.put("data/a", "abc");
+    let b = t.put("data/sub/b", "abc");
+    let c = t.put("data/sub/c", "abc");
+    assert!(t.run(&MOVE[..6], 0).contains("Dry run"));
+    assert!(b.exists() && !t.0.join("q").exists());
+    t.run(MOVE, 0);
+    let stored = t.0.join("q/files/sub/b");
+    assert!(a.exists() && !b.exists() && !c.exists());
+    assert_eq!(fs::read(&stored).unwrap(), b"abc");
+    let manifest = fs::read_to_string(t.0.join("q/manifest.json")).unwrap();
+    for field in [
+        r#""schema_version":"1.0""#,
+        "original_path",
+        "keeper_path",
+        "quarantined_path",
+        r#""size":3"#,
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    ] {
+        assert_eq!(
+            manifest.matches(field).count(),
+            if field.contains("schema_version") {
+                1
+            } else {
+                2
+            }
+        )
+    }
+    assert!(t
+        .run(&["restore", "q", "--format", "json"], 0)
+        .contains(r#""dry_run":true"#));
+    assert!(!b.exists());
+    fs::write(&c, "other").unwrap();
+    t.run(&["restore", "q", "--apply"], 2);
+    assert!(!b.exists());
+    assert_eq!(fs::read(&c).unwrap(), b"other");
+    fs::write(&stored, "xyz").unwrap();
+    t.run(&["restore", "q", "--force", "--apply"], 2);
+    assert!(!b.exists());
+    fs::write(&stored, "abc").unwrap();
+    t.run(&["restore", "q", "--force", "--apply"], 0);
+    assert!(!stored.exists());
+    for p in [a, b, c] {
+        assert_eq!(fs::read(p).unwrap(), b"abc")
+    }
+    t.run(&["restore", "q", "--apply"], 0);
+}
+
+#[test]
+fn quarantine_boundaries() {
+    let t = Tree::new();
+    t.put("data/a", "1");
+    let b = t.put("data/b", "1");
+    t.run(&["clean", "data", "--mode", "move", "--apply"], 2);
+    t.run(&["clean", "data", "--quarantine", "q", "--apply"], 2);
+    t.run(
+        &[
+            "clean",
+            "data",
+            "--mode",
+            "move",
+            "--quarantine",
+            "data/sub/q",
+            "--apply",
+        ],
+        2,
+    );
+    t.put("q/manifest.json", "previous");
+    t.run(MOVE, 2);
+    assert!(b.exists());
+    assert_eq!(fs::read(t.0.join("q/manifest.json")).unwrap(), b"previous");
+}
+#[cfg(unix)]
+#[test]
+fn quarantine_links_and_escaping() {
+    use std::os::unix::fs::symlink;
+    let t = Tree::new();
+    t.put("data/a", "abc");
+    let b = t.put("data/sub/b\"\n\\", "abc");
+    let q = t.0.join("q");
+    fs::create_dir(t.0.join("outside")).unwrap();
+    symlink("outside", &q).unwrap();
+    t.run(MOVE, 2);
+    t.run(
+        &[
+            "clean",
+            "data",
+            "--mode",
+            "move",
+            "--quarantine",
+            "q/",
+            "--apply",
+        ],
+        2,
+    );
+    t.run(
+        &[
+            "clean",
+            "data",
+            "--mode",
+            "move",
+            "--quarantine",
+            "q/deeper",
+            "--apply",
+        ],
+        2,
+    );
+    assert!(b.exists());
+    fs::remove_file(q).unwrap();
+    t.run(MOVE, 0);
+    fs::remove_dir(t.0.join("data/sub")).unwrap();
+    symlink("../outside", t.0.join("data/sub")).unwrap();
+    t.run(&["restore", "q", "--force", "--apply"], 2);
+    fs::remove_file(t.0.join("data/sub")).unwrap();
+    t.run(&["restore", "q", "--apply"], 0);
+    assert_eq!(fs::read(b).unwrap(), b"abc");
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn quarantine_across_devices() {
+    use std::os::unix::fs::MetadataExt;
+    let t = Tree::new();
+    let shm = std::path::Path::new("/dev/shm");
+    if !shm.is_dir() || shm.metadata().unwrap().dev() == t.0.metadata().unwrap().dev() {
+        return;
+    }
+    let q = shm.join(t.0.file_name().unwrap());
+    match fs::create_dir(&q) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return,
+        result => result.unwrap(),
+    }
+    let q = Tree(q);
+    let dir = q.0.to_str().unwrap();
+    t.put("data/a", "abc");
+    let b = t.put("data/b", "abc");
+    t.run(
+        &[
+            "clean",
+            "data",
+            "--mode",
+            "move",
+            "--quarantine",
+            dir,
+            "--apply",
+        ],
+        0,
+    );
+    assert!(!b.exists());
+    assert_eq!(fs::read(q.0.join("files/b")).unwrap(), b"abc");
+    t.run(&["restore", dir, "--apply"], 0);
+    assert_eq!(fs::read(b).unwrap(), b"abc");
+    assert!(!q.0.join("files/b").exists());
+}
+
+#[test]
+fn empty_postorder() {
+    let t = Tree::new();
+    let f = t.put("one/parent/child/zero", "");
+    let keep = t.put("two/keep.tmp", "");
+    let data = t.put("two/data", "x");
+    let out = t.run(&["empty", "one", "two", "--exclude", "*.tmp", "--json"], 0);
+    assert!(f.exists());
+    assert_eq!(out.matches("\"kind\"").count(), 3);
+    assert!(out.find("zero").unwrap() < out.rfind("child").unwrap());
+    assert!(out.rfind("child").unwrap() < out.rfind("parent").unwrap());
+    t.run(&["empty", "one", "two", "--exclude", "*.tmp", "--apply"], 0);
+    assert!(keep.exists() && data.exists() && t.0.join("one").exists());
+    assert!(!t.0.join("one/parent").exists());
+}
+#[test]
+fn empty_selection() {
+    let t = Tree::new();
+    let f = t.put("nested/zero", "");
+    let d = t.0.join("vacant");
+    fs::create_dir(&d).unwrap();
+    t.run(&["empty", "--dirs-only", "--files-only"], 2);
+    t.run(&["empty", "--dirs-only", "--apply"], 0);
+    assert!(!d.exists() && f.exists());
+    t.run(&["empty", "--files-only", "--apply"], 0);
+    assert!(!f.exists() && f.parent().unwrap().exists());
+    t.run(&["empty", ".", "nested", "--apply"], 0);
+    assert!(f.parent().unwrap().exists());
+}
+#[cfg(unix)]
+#[test]
+fn empty_skips_links() {
+    let t = Tree::new();
+    let target = t.put("outside/zero", "");
+    fs::create_dir(t.0.join("inside")).unwrap();
+    std::os::unix::fs::symlink("../outside", t.0.join("inside/link")).unwrap();
+    t.run(&["empty", "inside", "inside/link/", "--apply"], 0);
+    assert!(target.exists() && t.0.join("inside/link").is_symlink());
+}
+
+#[test]
+fn restore_rejects_invalid_manifest_before_moving() {
+    let t = Tree::new();
+    t.put("data/a", "abc");
+    let b = t.put("data/b", "abc");
+    let c = t.put("data/c", "abc");
+    t.run(MOVE, 0);
+    let manifest = t.0.join("q/manifest.json");
+    let data = fs::read_to_string(&manifest).unwrap();
+    for bad in [
+        data.replace("1.0", "2.0"),
+        data.replace("files", "../files"),
+        format!("{data}garbage"),
+    ] {
+        fs::write(&manifest, bad).unwrap();
+        t.run(&["restore", "q", "--apply", "--force"], 2);
+        assert!(!b.exists() && !c.exists());
+    }
+    fs::write(&manifest, data).unwrap();
+    fs::rename(t.0.join("q/files/b"), &b).unwrap();
+    t.run(&["restore", "q", "--apply"], 0);
+    assert!(b.exists() && c.exists());
 }

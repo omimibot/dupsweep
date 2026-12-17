@@ -36,7 +36,7 @@ pub fn human(bytes: u64) -> String {
     }
     unreachable!()
 }
-fn json(s: &str) -> String {
+pub(crate) fn json(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         match c {
@@ -211,6 +211,39 @@ pub(crate) fn check_output(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn actions(fmt: Format, apply: bool) -> String {
+    if fmt == Format::Json {
+        format!(
+            "{{\"schema_version\":\"1.0\",\"dry_run\":{},\"entries\":[",
+            !apply
+        )
+    } else if apply {
+        "Applied changes\n".into()
+    } else {
+        "Dry run. Use --apply to change files.\n".into()
+    }
+}
+pub(crate) fn action(out: &mut String, fmt: Format, kind: &str, path: &Path) {
+    if fmt == Format::Json {
+        if !out.ends_with('[') {
+            out.push(',')
+        }
+        write!(
+            out,
+            "{{\"kind\":\"{kind}\",\"path\":{}}}",
+            json(&path.to_string_lossy())
+        )
+        .unwrap()
+    } else {
+        writeln!(out, "{kind}  {}", path.display()).unwrap()
+    }
+}
+pub(crate) fn finish_actions(mut out: String, fmt: Format) -> String {
+    if fmt == Format::Json {
+        out.push_str("]}\n")
+    }
+    out
+}
 #[cfg(test)]
 mod tests {
     use super::*;
