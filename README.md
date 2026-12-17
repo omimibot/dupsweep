@@ -8,10 +8,10 @@ Find duplicate files, clean up copies, or see what's filling a drive. One tiny b
 
 ## Install
 
-Download an archive from [GitHub Releases](https://github.com/omimibot/dupsweep/releases) or build with Rust 1.75 or newer.
+Download a Linux (`x86_64`/`aarch64`) or Windows (`x86_64`) archive from [GitHub Releases](https://github.com/omimibot/dupsweep/releases), or install via Cargo with Rust 1.75 or newer:
 
 ```sh
-cargo install --path . --locked
+cargo install dupsweep
 ```
 
 ## Find duplicates

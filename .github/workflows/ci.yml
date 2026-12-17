@@ -7,7 +7,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]
         rust: [stable]
         include:
           - os: ubuntu-latest
