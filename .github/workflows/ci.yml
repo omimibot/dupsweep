@@ -1,0 +1,44 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15]
+        rust: [stable]
+        include:
+          - os: ubuntu-latest
+            rust: 1.75.0
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.rust }}
+          components: clippy,rustfmt
+      - name: Check for dependencies
+        run: |
+          PY=$(command -v python3 || command -v python)
+          cargo metadata --format-version 1 --no-deps | "$PY" -c 'import json,sys; assert not json.load(sys.stdin)["packages"][0]["dependencies"]'
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: RUSTDOCFLAGS='-D warnings' cargo doc --no-deps
+      - run: cargo test --all-targets
+      - run: cargo test --doc
+      - run: cargo package
+      - run: cargo build --release
+      - name: Exercise the release binary
+        run: |
+          bin=target/release/dupsweep
+          if [[ "$RUNNER_OS" == Windows ]]; then bin+=.exe; fi
+          ls -lh "$bin"
+          "$bin" --version
+          "$bin" scan src --verify-bytes
+          "$bin" clean src --mode hardlink
+          "$bin" disk src --json

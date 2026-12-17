@@ -1,0 +1,33 @@
+[package]
+name = "dupsweep"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+authors = ["omimibot <mikumaster@zxymiku.top>"]
+description = "Ultra-lightweight zero-dependency duplicate file finder, safe hardlink/delete deduplicator, and disk usage analyzer for Linux and Windows"
+license = "MIT"
+repository = "https://github.com/omimibot/dupsweep"
+homepage = "https://github.com/omimibot/dupsweep"
+documentation = "https://docs.rs/dupsweep"
+readme = "README.md"
+keywords = ["duplicates", "deduplicate", "disk-usage", "cli", "filesystem"]
+categories = ["command-line-utilities", "filesystem"]
+
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-v{ version }-{ target }.{ archive-format }"
+bin-dir = "{ name }-v{ version }-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
